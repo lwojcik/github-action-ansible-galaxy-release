@@ -1,0 +1,88 @@
+---
+name: Tests
+
+"on":
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+
+      - name: Install the test tools
+        run: pip install -r requirements-test.txt
+
+      - name: Lint the shell scripts and workflows
+        run: |
+          shellcheck --shell=sh release.sh scripts/*.sh tests/*.sh .githooks/commit-msg
+          actionlint
+
+      - name: Test the release scripts
+        run: |
+          tests/release_test.sh
+          tests/release_action_test.sh
+
+  # The action as a caller uses it, up to the point where it would change anything.
+  dry-run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Run the action
+        id: release
+        uses: ./
+        with:
+          dry-run: true
+
+      - name: Check the outputs
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          RELEASED: ${{ steps.release.outputs.released }}
+        run: |
+          test -n "$VERSION"
+          test "$RELEASED" = false
+
+  # A real release through the action, of a fixture collection. The action releases only from a
+  # branch, so this is left out of pull requests.
+  release:
+    if: github.event_name != 'pull_request' && github.ref_type == 'branch'
+    runs-on: ubuntu-latest
+    steps:
+      # Away from the workspace root, which the fixture takes.
+      - uses: actions/checkout@v7
+        with:
+          path: .action
+
+      - name: Set up the fixture
+        run: .action/tests/fixture.sh setup
+
+      - name: Run the action
+        id: release
+        uses: ./.action
+        env:
+          # A second guard against publishing: nothing listens here.
+          ANSIBLE_GALAXY_SERVER: http://127.0.0.1:9
+        with:
+          galaxy-api-key: not-a-real-key
+          branch: ${{ github.ref_name }}
+          requirements: requirements-fixture.txt
+          check-command: ./check.sh
+
+      - name: Check the release
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          RELEASED: ${{ steps.release.outputs.released }}
+        run: .action/tests/fixture.sh verify

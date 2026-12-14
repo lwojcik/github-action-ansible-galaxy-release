@@ -1,0 +1,79 @@
+name: Ansible Galaxy Release
+description: Semantic versioning, changelog and release to GitHub and Ansible Galaxy from Conventional Commits.
+author: lwojcik
+
+branding:
+  icon: package
+  color: red
+
+inputs:
+  galaxy-api-key:
+    description: Ansible Galaxy API token. Not needed for a dry run.
+    default: ""
+  required-statuses:
+    description: Commit statuses or check runs that must have passed on the released commit, one per line.
+    default: ""
+  branch:
+    description: The only branch to release from.
+    default: main
+  requirements:
+    description: Pip requirements files that check-command needs, separated by spaces. Their pins win over the action's.
+    default: ""
+  check-command:
+    description: Command to run after the version is written and before anything is pushed.
+    default: ""
+  python-version:
+    description: Python to run the release tools with.
+    default: "3.14"
+  github-release:
+    description: Whether to create a GitHub release. The version is tagged and pushed either way.
+    default: "true"
+  dry-run:
+    description: Only print the next version and its changelog entry.
+    default: "false"
+
+outputs:
+  version:
+    description: The released version, or the next one in a dry run.
+    value: ${{ steps.release.outputs.version }}
+  released:
+    description: Whether this run released that version.
+    value: ${{ steps.release.outputs.released }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v7
+      with:
+        python-version: ${{ inputs.python-version }}
+        update-environment: false
+      id: python
+
+    # A virtual environment outside the workspace leaves the caller's job and repository alone.
+    - name: Install the release tools
+      shell: sh
+      env:
+        PYTHON: ${{ steps.python.outputs.python-path }}
+        REQUIREMENTS: ${{ inputs.requirements }}
+      run: |
+        "$PYTHON" -m venv "$RUNNER_TEMP/galaxy-release"
+        pip=$RUNNER_TEMP/galaxy-release/bin/pip
+        "$pip" install --quiet -r "$GITHUB_ACTION_PATH/requirements.txt"
+        # In a second call, so that the caller's pins win instead of conflicting.
+        set --
+        for file in $REQUIREMENTS; do set -- "$@" -r "$file"; done
+        [ $# = 0 ] || "$pip" install --quiet "$@"
+
+    - name: Release to Ansible Galaxy
+      id: release
+      shell: sh
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GALAXY_API_KEY: ${{ inputs.galaxy-api-key }}
+        REQUIRED_STATUSES: ${{ inputs.required-statuses }}
+        RELEASE_BRANCH: ${{ inputs.branch }}
+        CHECK_COMMAND: ${{ inputs.check-command }}
+        DRY_RUN: ${{ inputs.dry-run }}
+        GITHUB_RELEASE: ${{ inputs.github-release }}
+      run: |
+        PATH="$RUNNER_TEMP/galaxy-release/bin:$PATH" "$GITHUB_ACTION_PATH/release.sh"
